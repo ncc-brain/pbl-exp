@@ -1,6 +1,8 @@
 """Helpers for launching LabRecorder and controlling its LSL recording state."""
 
+import os
 import re
+import signal
 import socket
 import subprocess
 import time
@@ -50,6 +52,26 @@ def create_markers_outlet(
     )
     return pylsl.StreamOutlet(stream_info)
 
+def start_audio_capture(cli_path, device="0", name="MyAudio"):
+    """Start streaming and return the process handle."""
+    return subprocess.Popen([
+        cli_path,
+        "--device", str(device),
+        "--name", name,
+    ])
+
+
+def stop_audio_capture(process, timeout=5):
+    """Stop the process and wait for it to exit."""
+    if process.poll() is not None:
+        return
+
+    process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 def check_lsl_streams(
     stream_criteria: dict[str, str] | list[dict[str, str]],
