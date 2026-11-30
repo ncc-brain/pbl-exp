@@ -4,9 +4,10 @@
 ![Python Version](https://img.shields.io/badge/python-3.10%2B-blue)
 [![PyPI - Version](https://img.shields.io/pypi/v/pbl-exp)](https://pypi.org/project/pbl-exp/)
 
-Useful helper functions for running experiments at the Predictive Brain Lab (Bochum).
+Helper functions for running experiments at the Predictive Brain Lab in Bochum.
 
-Overall, the philosophy is to provide simple and convenient tools for running experiments while logging events and experimental information across devices.
+The package provides simple tools for running experiments while recording events
+and experimental information across devices.
 
 ## Installation
 
@@ -18,12 +19,12 @@ pip install pbl-exp
 
 ## Documentation
 
-See the [full documentation](https://ncc-brain.github.io/pbl-exp/), including
-the API reference and examples.
+See the [full documentation](https://ncc-brain.github.io/pbl-exp/), including the
+API reference and examples.
 
-## Modules and functionalities
+## Modules and functionality
 
-### `pupil_labs` module
+### `pupil_labs`
 
 Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
 
@@ -31,7 +32,7 @@ Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
 - Verify the active recording template and optionally update its data
 - Send timestamped events to the device (with [offset correction](https://pupil-labs.github.io/pl-realtime-api/dev/methods/simple/remote-control/#with-manual-clock-offset-correction))
 
-### `lsl` module
+### `lsl`
 
 Provides helpers for Lab Streaming Layer (LSL) and LabRecorder:
 
@@ -39,6 +40,11 @@ Provides helpers for Lab Streaming Layer (LSL) and LabRecorder:
 - Check whether one or more streams are available
 - Launch, configure, and control LabRecorder
 
-### `markers` module
+### `markers`
 
 Generates AprilTag and ArUco fiducial markers as PsychoPy stimuli, with optional automatic positioning around the display.
+
+### `hue`
+
+Provides a small Philips Hue Bridge client for discovering, listing, and
+controlling lights.

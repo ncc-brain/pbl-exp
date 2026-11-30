@@ -27,5 +27,6 @@ intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
 }
 
-# pyglet swaps in mock GL libraries under Sphinx, which makes psychopy.visual segfault on import.
-autodoc_mock_imports = ["psychopy"]
+# Mock runtime-only dependencies so API documentation can build without
+# hardware libraries or PsychoPy's graphics stack.
+autodoc_mock_imports = ["cv2", "psychopy", "pupil_labs", "pylsl"]

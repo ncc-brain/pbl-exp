@@ -1,15 +1,16 @@
-"""
-Minimal Philips Hue API client.
+"""Minimal Philips Hue Bridge client.
 
 The bridge connection, light listing, and light control use API v2.
 Light discovery uses the legacy API v1 endpoint because the v2 device
 resource endpoint is not the light-search command.
 
-Endpoints used:
-- GET  /clip/v2/resource/bridge       -> verify bridge/API connection
-- POST /api/<application_key>/lights  -> start light discovery (API v1)
-- GET  /api/<application_key>/lights/new -> get the latest discovery result (API v1)
-- GET  /clip/v2/resource/light        -> list lights (API v2)
+Endpoints:
+
+* ``GET /clip/v2/resource/bridge`` verifies the bridge connection.
+* ``POST /api/<application_key>/lights`` starts light discovery (API v1).
+* ``GET /api/<application_key>/lights/new`` returns the latest discovery
+  result (API v1).
+* ``GET /clip/v2/resource/light`` lists lights (API v2).
 """
 
 from __future__ import annotations
@@ -205,7 +206,7 @@ class HueBridgeClient:
     # 2) Discover new devices/lights
 
     def start_device_discovery(self) -> Any:
-        """Start searching for new lights using the Hue API v1 endpoint.
+        """Start searching for new lights through the Hue API v1 endpoint.
 
         The discovery command is POST /api/<application_key>/lights.
         Ensure that the bulbs are powered on and ready to be paired.
@@ -213,7 +214,7 @@ class HueBridgeClient:
         return self._request_v1("POST", "/lights")
 
     def get_new_lights(self) -> dict[str, Any]:
-        """Return the most recent API v1 light-discovery result.
+        """Return the latest API v1 light-discovery result.
 
         While discovery is running, the response's ``lastscan`` field is
         usually ``"active"``. Once complete, it contains the scan timestamp
@@ -229,7 +230,7 @@ class HueBridgeClient:
         timeout: float = 100.0,
         poll_interval: float = 2.0,
     ) -> dict[str, Any]:
-        """Wait until the bridge reports that the current scan has finished."""
+        """Wait until the bridge reports that light discovery has finished."""
         if timeout <= 0:
             raise ValueError("timeout must be greater than zero")
         if poll_interval <= 0:
@@ -280,7 +281,7 @@ class HueBridgeClient:
 
 
 def load_hue_mapping(filepath: str) -> dict[str, str]:
-    """Load hue mapping from CSV file."""
+    """Load a light-location mapping from a CSV file."""
     import csv
 
     mapping = {}
@@ -297,7 +298,7 @@ def load_hue_mapping(filepath: str) -> dict[str, str]:
 
 
 def save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
-    """Save hue mapping to CSV file."""
+    """Save a light-location mapping to a CSV file."""
     import csv
 
     with open(filepath, "w", newline="") as f:
@@ -308,6 +309,7 @@ def save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
 
 
 def discover_and_list_lights() -> None:
+    """Discover and print the lights known by the configured bridge."""
     hue = HueBridgeClient()
 
     # 1. Confirm connection
@@ -366,7 +368,7 @@ def discover_and_list_lights() -> None:
 
 
 def map_lights_interactive() -> None:
-    """Interactive light mapping: turn off lights and ask user to identify them."""
+    """Map lights to locations interactively by turning them off one at a time."""
     import os
 
     from psychopy import gui

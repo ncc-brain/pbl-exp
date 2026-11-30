@@ -1,4 +1,6 @@
-"""Helpers for connecting, configuring, and interacting with Pupil Labs eye trackers."""
+"""Connect to, configure, and interact with Pupil Labs eye trackers."""
+
+from __future__ import annotations
 
 from time import time_ns
 
@@ -11,15 +13,14 @@ def get_pupil_labs_device(
     n_offset_measurements: int = 100,
 ):
     """
-    Configure a connection to a Pupil Labs eye tracker and estimate its clock offset.
+    Connect to a Pupil Labs eye tracker and estimate its clock offset.
 
-    The user is first asked whether to connect to a Pupil Labs eye tracker. If
-    the user declines, the function returns ``(None, None)``.
+    The user is first asked whether to connect to an eye tracker. If the user
+    declines, the function returns ``(None, None)``.
 
     If the user chooses to connect, the function searches the network for
-    available Pupil Labs devices. A single discovered device is selected
-    automatically. If multiple devices are discovered, the user selects one
-    by its IP address.
+    available devices. A single device is selected automatically. If multiple
+    devices are discovered, the user selects one by its IP address.
 
     If no device is discovered, the user can return to the initial
     configuration dialog and try again. Cancelling any dialog terminates the
@@ -194,8 +195,8 @@ def configure_pupil_labs_template(
         the active template data. If ``None``, no template data is checked
         or posted.
     verify_or_post : str, default="verify"
-        ``"verify"`` to compare the supplied values with the active template
-        data, or ``"post"`` to update the active template with those values.
+        ``"verify"`` to compare the supplied values with the active template,
+        or ``"post"`` to update the active template with those values.
 
     Raises
     ------
@@ -294,9 +295,9 @@ def send_event_to_pupil_labs(
         Description or label of the event.
     device : Device or None, default=None
         Connected Pupil Labs device. If ``None``, no event is sent.
-    clock_offset_ns : int, default=0
-        Estimated clock offset, in nanoseconds, to subtract from the
-        computer's Unix timestamp.
+    clock_offset_ns : int or None, default=None
+        Estimated clock offset, in nanoseconds, to subtract from the computer's
+        Unix timestamp. If ``None``, no event is sent.
     """
     if device is None or clock_offset_ns is None:
         return
