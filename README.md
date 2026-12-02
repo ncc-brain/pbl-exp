@@ -48,3 +48,19 @@ Generates AprilTag and ArUco fiducial markers as PsychoPy stimuli, with optional
 
 Provides a small Philips Hue Bridge client for discovering, listing, and
 controlling lights.
+
+Control a light by its location from `hue_mapping.csv`:
+
+```python
+from pred_brain.exp.hue import HueBridgeClient
+
+hue = HueBridgeClient()
+hue.set_light("G1")                  # on
+hue.set_light("G1", brightness=40)   # on at 40 %
+hue.set_light("G1", on=False)        # off
+hue.turn_light_on_for("G1", 2.0, brightness=80)  # on, wait 2 s (blocking), off
+hue.set_all_lights(brightness=20)    # every mapped light on at 20 %
+hue.set_all_lights(on=False)         # every mapped light off
+```
+
+An unknown location raises `KeyError`; a location without a resource ID emits `UserWarning`, does not contact the bridge, and the method returns `False`. The mapping is loaded once when the client is created; pass `HueBridgeClient(mapping_filepath=...)` to use a different CSV.

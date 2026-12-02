@@ -18,5 +18,8 @@ dev = ["pre-commit"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"pred_brain.exp" = ["hue_mapping.csv"]
+
 [tool.setuptools_scm]
 local_scheme = "node-and-date"

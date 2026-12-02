@@ -16,8 +16,11 @@ Endpoints:
 from __future__ import annotations
 
 import json
+import math
 import ssl
 import time
+import warnings
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -39,7 +42,14 @@ class HueBridgeClient:
         application_key: str = APPLICATION_KEY,
         verify_tls: bool = VERIFY_TLS,
         timeout: int = REQUEST_TIMEOUT_SECONDS,
+        mapping_filepath: str | None = None,
     ) -> None:
+        """Create a client.
+
+        The location-to-resource-ID mapping is loaded once here, from
+        ``mapping_filepath`` or by default the ``hue_mapping.csv`` next to this
+        module. A missing file raises FileNotFoundError.
+        """
         # Supports either "192.168.0.100" or "https://192.168.0.100"
         bridge_ip = bridge_ip.removeprefix("https://").removeprefix("http://")
         self.bridge_url = f"https://{bridge_ip.rstrip('/')}"
@@ -53,6 +63,10 @@ class HueBridgeClient:
             if verify_tls
             else ssl._create_unverified_context()
         )
+
+        if mapping_filepath is None:
+            mapping_filepath = str(Path(__file__).with_name("hue_mapping.csv"))
+        self.mapping = load_hue_mapping(mapping_filepath, missing_ok=False)
 
     def _request(
         self,
@@ -184,8 +198,6 @@ class HueBridgeClient:
 
         return result
 
-    # 1) Connect / verify connectivity
-
     def get_bridge(self) -> dict[str, Any]:
         """
         Request the bridge resource.
@@ -202,8 +214,6 @@ class HueBridgeClient:
             return True
         except HueBridgeError:
             return False
-
-    # 2) Discover new devices/lights
 
     def start_device_discovery(self) -> Any:
         """Start searching for new lights through the Hue API v1 endpoint.
@@ -249,8 +259,6 @@ class HueBridgeClient:
                 )
             time.sleep(min(poll_interval, remaining))
 
-    # 3) List lights
-
     def list_lights(self) -> list[dict[str, Any]]:
         """
         Return all Hue v2 light resources currently known by the bridge.
@@ -260,8 +268,6 @@ class HueBridgeClient:
         """
         response = self._request("GET", "/resource/light")
         return response.get("data", [])
-
-    # 4) Control lights (turn on/off)
 
     def turn_light_on(self, light_id: str) -> dict[str, Any]:
         """Turn on a light by its resource ID."""
@@ -279,9 +285,127 @@ class HueBridgeClient:
             payload={"on": {"on": False}},
         )
 
+    def _set_light(
+        self,
+        light_id: str,
+        on: bool,
+        brightness: float | None,
+    ) -> None:
+        """Send an on/off and optional brightness (percent) command."""
+        if brightness is not None:
+            if not on:
+                raise ValueError("brightness can only be set when on=True")
+            if not math.isfinite(brightness) or not 0 <= brightness <= 100:
+                raise ValueError("brightness must be between 0 and 100 (percent)")
 
-def load_hue_mapping(filepath: str) -> dict[str, str]:
-    """Load a light-location mapping from a CSV file."""
+        payload: dict[str, Any] = {"on": {"on": on}}
+        if brightness is not None:
+            payload["dimming"] = {"brightness": float(brightness)}
+
+        response = self._request("PUT", f"/resource/light/{light_id}", payload=payload)
+        if response.get("errors"):
+            raise HueBridgeError(f"Hue API error setting light: {response['errors']}")
+
+    def _resolve_light_id(self, location: str, stacklevel: int) -> str | None:
+        """Return the resource ID for a location, or None (with a warning) if empty."""
+        if location not in self.mapping:
+            raise KeyError(f"Location {location!r} not found in Hue mapping")
+        light_id = self.mapping[location]
+        if not light_id:
+            warnings.warn(
+                f"Location {location!r} has no Hue light resource ID",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
+            return None
+        return light_id
+
+    def set_light(
+        self,
+        location: str,
+        on: bool = True,
+        brightness: float | None = None,
+    ) -> bool:
+        """Turn a light on or off by location, optionally at a brightness.
+
+        ``brightness`` is a percentage from 0 to 100 and requires ``on=True``
+        (Hue treats 0 as the dimmest setting, not off). If omitted, the light's
+        current brightness is kept.
+
+        An unknown location raises KeyError. A location with an empty resource
+        ID emits a UserWarning, does not contact the bridge, and returns False.
+        Returns True once the command was accepted by the bridge.
+        """
+        light_id = self._resolve_light_id(location, stacklevel=3)
+        if light_id is None:
+            return False
+        self._set_light(light_id, on, brightness)
+        return True
+
+    def set_all_lights(
+        self,
+        on: bool = True,
+        brightness: float | None = None,
+    ) -> list[str]:
+        """Turn every mapped light on or off, optionally at a brightness.
+
+        Arguments are as in :meth:`set_light`. Locations with an empty resource
+        ID are skipped silently. All lights are attempted even if some fail;
+        failures are then raised together as one HueBridgeError.
+        Returns the locations that were commanded.
+        """
+        commanded = []
+        errors = []
+        for location, light_id in self.mapping.items():
+            if not light_id:
+                continue
+            try:
+                self._set_light(light_id, on, brightness)
+            except HueBridgeError as error:
+                errors.append(f"{location}: {error}")
+            else:
+                commanded.append(location)
+        if errors:
+            raise HueBridgeError(
+                f"Failed to set {len(errors)} light(s): " + "; ".join(errors)
+            )
+        return commanded
+
+    def turn_light_on_for(
+        self,
+        location: str,
+        duration: float,
+        brightness: float | None = None,
+    ) -> bool:
+        """Turn on a light by location, wait ``duration`` seconds, then turn it off.
+
+        Blocks for the duration. ``brightness`` is an optional percentage as in
+        :meth:`set_light`. The light is turned off even if the wait is
+        interrupted. Returns False (with a UserWarning) if the location has no
+        resource ID.
+        """
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("duration must be a positive finite number of seconds")
+
+        light_id = self._resolve_light_id(location, stacklevel=3)
+        if light_id is None:
+            return False
+
+        from psychopy import core
+
+        self._set_light(light_id, True, brightness)
+        try:
+            core.wait(duration)
+        finally:
+            self._set_light(light_id, False, None)
+        return True
+
+
+def load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str]:
+    """Load a light-location mapping from a CSV file.
+
+    Set ``missing_ok`` to False to raise FileNotFoundError for a missing file.
+    """
     import csv
 
     mapping = {}
@@ -293,6 +417,8 @@ def load_hue_mapping(filepath: str) -> dict[str, str]:
                 resource_id = row[" resource_id"].strip()
                 mapping[location] = resource_id
     except FileNotFoundError:
+        if not missing_ok:
+            raise
         print(f"Warning: {filepath} not found")
     return mapping
 
