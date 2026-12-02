@@ -414,7 +414,7 @@ def load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str
             reader = csv.DictReader(f)
             for row in reader:
                 location = row["location"].strip()
-                resource_id = row[" resource_id"].strip()
+                resource_id = row["resource_id"].strip()
                 mapping[location] = resource_id
     except FileNotFoundError:
         if not missing_ok:
@@ -428,10 +428,10 @@ def save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
     import csv
 
     with open(filepath, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["location", " resource_id"])
+        writer = csv.DictWriter(f, fieldnames=["location", "resource_id"])
         writer.writeheader()
         for location, resource_id in mapping.items():
-            writer.writerow({"location": location, " resource_id": resource_id})
+            writer.writerow({"location": location, "resource_id": resource_id})
 
 
 def discover_and_list_lights() -> None:
@@ -606,8 +606,3 @@ def map_lights_interactive() -> None:
     except HueBridgeError as error:
         print(f"Could not list lights: {error}")
         return
-
-
-if __name__ == "__main__":
-    discover_and_list_lights()
-    map_lights_interactive()
