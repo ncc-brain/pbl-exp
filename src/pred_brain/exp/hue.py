@@ -445,9 +445,6 @@ class HueBridgeClient:
             treats 0 as the dimmest setting, not off. If omitted, the current
             brightness is kept.
 
-        An unknown location raises KeyError. A location with an empty resource
-        ID emits a UserWarning, does not contact the bridge, and returns False.
-
         Returns
         -------
         bool
@@ -482,10 +479,6 @@ class HueBridgeClient:
             Whether to turn the lights on or off.
         brightness : float, optional
             Brightness percentage from 0 to 100, as in :meth:`set_light`.
-
-        Locations with an empty resource ID are skipped silently. All mapped
-        lights with an ID are attempted even if some fail; failures are raised
-        together as one HueBridgeError.
 
         Returns
         -------
