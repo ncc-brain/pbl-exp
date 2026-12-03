@@ -36,6 +36,33 @@ class HueBridgeError(RuntimeError):
 
 
 class HueBridgeClient:
+    """Client for discovering and controlling Philips Hue lights.
+
+    The location-to-resource-ID mapping is loaded when the client is created,
+    by default from ``hue_mapping.csv`` next to this module. Pass
+    ``mapping_filepath`` to load a different CSV. The file must have
+    ``location`` and ``resource_id`` columns; values are stripped of surrounding
+    whitespace, and an empty resource ID indicates an unmapped location.
+
+    Examples
+    --------
+    Control lights by their locations in the mapping:
+
+    .. code-block:: python
+
+        from pred_brain.exp.hue import HueBridgeClient
+
+        hue = HueBridgeClient()
+        hue.set_light("G1")  # turn on
+        hue.set_light("G1", brightness=40)  # on at 40 percent
+        hue.set_light("G1", on=False)  # turn off
+        hue.turn_light_on_for("G1", 2.0, brightness=80)  # blocking; then off
+        hue.set_all_lights(on=False)  # turn off every mapped light
+
+    See :meth:`set_light`, :meth:`set_all_lights`, and
+    :meth:`turn_light_on_for` for control behavior and return values.
+    """
+
     def __init__(
         self,
         bridge_ip: str = BRIDGE_IP,
@@ -44,11 +71,30 @@ class HueBridgeClient:
         timeout: int = REQUEST_TIMEOUT_SECONDS,
         mapping_filepath: str | None = None,
     ) -> None:
-        """Create a client.
+        """Create a Hue Bridge client.
 
         The location-to-resource-ID mapping is loaded once here, from
         ``mapping_filepath`` or by default the ``hue_mapping.csv`` next to this
         module. A missing file raises FileNotFoundError.
+
+        Parameters
+        ----------
+        bridge_ip : str, default=BRIDGE_IP
+            Bridge IP address, with or without an ``http(s)://`` prefix.
+        application_key : str, default=APPLICATION_KEY
+            Hue application key used to authenticate requests.
+        verify_tls : bool, default=VERIFY_TLS
+            Whether to validate the bridge's TLS certificate.
+        timeout : int, default=REQUEST_TIMEOUT_SECONDS
+            Request timeout in seconds.
+        mapping_filepath : str, optional
+            CSV path with ``location`` and ``resource_id`` columns. If omitted,
+            use the package's ``hue_mapping.csv``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the selected mapping CSV does not exist.
         """
         # Supports either "192.168.0.100" or "https://192.168.0.100"
         bridge_ip = bridge_ip.removeprefix("https://").removeprefix("http://")
@@ -66,7 +112,8 @@ class HueBridgeClient:
 
         if mapping_filepath is None:
             mapping_filepath = str(Path(__file__).with_name("hue_mapping.csv"))
-        self.mapping = load_hue_mapping(mapping_filepath, missing_ok=False)
+        self.mapping_filepath = str(Path(mapping_filepath).resolve())
+        self.mapping = _load_hue_mapping(self.mapping_filepath, missing_ok=False)
 
     def _request(
         self,
@@ -269,6 +316,65 @@ class HueBridgeClient:
         response = self._request("GET", "/resource/light")
         return response.get("data", [])
 
+    def rename_light(self, light_id: str, name: str) -> dict[str, Any]:
+        """Rename a Hue v2 light resource by its resource ID.
+
+        Leading and trailing whitespace is removed from ``name``.
+
+        Raises
+        ------
+        ValueError
+            If the name is empty after stripping whitespace.
+        HueBridgeError
+            If the bridge request fails or reports an error.
+        """
+        name = name.strip()
+        if not name:
+            raise ValueError("Light name cannot be empty")
+
+        response = self._request(
+            "PUT",
+            f"/resource/light/{light_id}",
+            payload={"metadata": {"name": name}},
+        )
+        if response.get("errors"):
+            raise HueBridgeError(f"Hue API error renaming light: {response['errors']}")
+        return response
+
+    def rename_mapped_lights(self) -> list[str]:
+        """Rename mapped lights to their location names.
+
+        Locations without a resource ID are skipped. All other entries are
+        attempted, and the bridge determines whether each resource ID is valid.
+        Failures are reported together after the remaining entries are tried.
+
+        Returns
+        -------
+        list of str
+            Locations whose lights were successfully renamed.
+
+        Raises
+        ------
+        HueBridgeError
+            If one or more names are invalid or bridge requests fail.
+        """
+        renamed = []
+        errors = []
+        for location, light_id in self.mapping.items():
+            if not light_id:
+                continue
+            try:
+                self.rename_light(light_id, location)
+            except (HueBridgeError, ValueError) as error:
+                errors.append(f"{location!r}: {error}")
+            else:
+                renamed.append(location)
+        if errors:
+            raise HueBridgeError(
+                f"Failed to rename {len(errors)} light(s): " + "; ".join(errors)
+            )
+        return renamed
+
     def turn_light_on(self, light_id: str) -> dict[str, Any]:
         """Turn on a light by its resource ID."""
         return self._request(
@@ -328,13 +434,34 @@ class HueBridgeClient:
     ) -> bool:
         """Turn a light on or off by location, optionally at a brightness.
 
-        ``brightness`` is a percentage from 0 to 100 and requires ``on=True``
-        (Hue treats 0 as the dimmest setting, not off). If omitted, the light's
-        current brightness is kept.
+        Parameters
+        ----------
+        location : str
+            Location key in the loaded mapping.
+        on : bool, default=True
+            Whether to turn the light on or off.
+        brightness : float, optional
+            Brightness percentage from 0 to 100. Requires ``on=True``; Hue
+            treats 0 as the dimmest setting, not off. If omitted, the current
+            brightness is kept.
 
         An unknown location raises KeyError. A location with an empty resource
         ID emits a UserWarning, does not contact the bridge, and returns False.
-        Returns True once the command was accepted by the bridge.
+
+        Returns
+        -------
+        bool
+            True if the command was accepted by the bridge; False if the
+            location has no resource ID.
+
+        Raises
+        ------
+        KeyError
+            If ``location`` is not in the mapping.
+        ValueError
+            If ``brightness`` is outside 0-100 or is provided with ``on=False``.
+        HueBridgeError
+            If the bridge request fails.
         """
         light_id = self._resolve_light_id(location, stacklevel=3)
         if light_id is None:
@@ -349,10 +476,28 @@ class HueBridgeClient:
     ) -> list[str]:
         """Turn every mapped light on or off, optionally at a brightness.
 
-        Arguments are as in :meth:`set_light`. Locations with an empty resource
-        ID are skipped silently. All lights are attempted even if some fail;
-        failures are then raised together as one HueBridgeError.
-        Returns the locations that were commanded.
+        Parameters
+        ----------
+        on : bool, default=True
+            Whether to turn the lights on or off.
+        brightness : float, optional
+            Brightness percentage from 0 to 100, as in :meth:`set_light`.
+
+        Locations with an empty resource ID are skipped silently. All mapped
+        lights with an ID are attempted even if some fail; failures are raised
+        together as one HueBridgeError.
+
+        Returns
+        -------
+        list of str
+            Locations for which a command succeeded.
+
+        Raises
+        ------
+        ValueError
+            If ``brightness`` is outside 0-100 or is provided with ``on=False``.
+        HueBridgeError
+            If one or more bridge requests fail.
         """
         commanded = []
         errors = []
@@ -379,10 +524,33 @@ class HueBridgeClient:
     ) -> bool:
         """Turn on a light by location, wait ``duration`` seconds, then turn it off.
 
-        Blocks for the duration. ``brightness`` is an optional percentage as in
-        :meth:`set_light`. The light is turned off even if the wait is
-        interrupted. Returns False (with a UserWarning) if the location has no
-        resource ID.
+        This function blocks for the duration. The light is turned off even if
+        the wait is interrupted.
+
+        Parameters
+        ----------
+        location : str
+            Location key in the loaded mapping.
+        duration : float
+            Positive finite wait time in seconds.
+        brightness : float, optional
+            Brightness percentage from 0 to 100, as in :meth:`set_light`.
+
+        Returns
+        -------
+        bool
+            True if the light was controlled; False (with a UserWarning) if
+            the location has no resource ID.
+
+        Raises
+        ------
+        KeyError
+            If ``location`` is not in the mapping.
+        ValueError
+            If ``duration`` is not positive and finite, or ``brightness`` is
+            invalid.
+        HueBridgeError
+            If a bridge request fails.
         """
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("duration must be a positive finite number of seconds")
@@ -400,12 +568,188 @@ class HueBridgeClient:
             self._set_light(light_id, False, None)
         return True
 
+    def discover_and_list_lights(self) -> None:
+        """Discover and print the lights known by this client's bridge.
 
-def load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str]:
-    """Load a light-location mapping from a CSV file.
+        Discovery waits for the bridge to finish scanning. Connection and
+        discovery errors are printed.
+        """
+        # 1. Confirm connection
+        print("Checking bridge connection...")
+        try:
+            bridge_response = self.get_bridge()
+            bridge_data = bridge_response.get("data", [])
+            print("Connected to Hue Bridge.")
 
-    Set ``missing_ok`` to False to raise FileNotFoundError for a missing file.
-    """
+            if bridge_data:
+                print(f"Bridge ID: {bridge_data[0].get('id')}")
+        except HueBridgeError as error:
+            print(f"Connection failed: {error}")
+            return
+
+        # 2. Begin discovery and wait for the bridge to finish scanning
+        print("\nStarting device discovery...")
+        try:
+            discovery_response = self.start_device_discovery()
+            print(json.dumps(discovery_response, indent=2))
+
+            print("\nWaiting for the bridge to finish searching...")
+            discovery_result = self.wait_for_discovery()
+            newly_found = {
+                key: value
+                for key, value in discovery_result.items()
+                if key != "lastscan"
+            }
+            print(f"Discovery finished. Newly found lights: {len(newly_found)}")
+            if newly_found:
+                print(json.dumps(newly_found, indent=2))
+
+        except HueBridgeError as error:
+            print(f"Device discovery failed: {error}")
+            return
+
+        # 3. List all lights currently known
+        print("\nListing lights...")
+        try:
+            lights = self.list_lights()
+
+            if not lights:
+                print("No lights found.")
+                return
+
+            for light in lights:
+                metadata = light.get("metadata", {})
+                name = metadata.get("name", "Unnamed light")
+                light_id = light.get("id")
+                is_on = light.get("on", {}).get("on")
+
+                print(f"- {name}")
+                print(f"  Light resource ID: {light_id}")
+                print(f"  On: {is_on}")
+
+        except HueBridgeError as error:
+            print(f"Could not list lights: {error}")
+
+    def map_lights_interactive(self) -> None:
+        """Map currently-on lights to locations using PsychoPy dialogs.
+
+        Lights are turned off one at a time for identification and then turned
+        back on. Accepted mappings are saved to this client's mapping CSV and
+        reflected in its in-memory mapping.
+        """
+        from psychopy import gui
+
+        dlg = gui.Dlg(title="Hue Bridge Connection")
+        dlg.addText("Click OK to start light mapping")
+        dlg.addText(
+            "Each time, one light will be turned off among all lights,\n"
+            "and you will need to enter where the light is (according to Qian's map)"
+        )
+        dlg.show()
+
+        if not dlg.OK:
+            print("Cancelled by user")
+            return
+
+        # Verify connection
+        print("Checking bridge connection...")
+        try:
+            self.get_bridge()
+            print("Connected to Hue Bridge.")
+        except HueBridgeError as error:
+            print(f"Connection failed: {error}")
+            return
+
+        csv_filepath = self.mapping_filepath
+        mapping = self.mapping.copy()
+
+        # List all lights
+        print("\nListing lights...")
+        try:
+            lights = self.list_lights()
+
+            if not lights:
+                print("No lights found.")
+                return
+
+            # Filter lights that are currently on
+            lights_on = [
+                light for light in lights if light.get("on", {}).get("on") is True
+            ]
+
+            if not lights_on:
+                print("No lights are currently on.")
+                return
+
+            print(f"Found {len(lights_on)} lights that are on.")
+
+            # Process each light that is on
+            for idx, light in enumerate(lights_on, 1):
+                metadata = light.get("metadata", {})
+                name = metadata.get("name", "Unnamed light")
+                resource_id = light.get("id")
+
+                print(f"\n[{idx}/{len(lights_on)}] Processing light: {name}")
+                print(f"  Resource ID: {resource_id}")
+
+                # Turn off the light
+                print("  Turning off...")
+                try:
+                    self.turn_light_off(resource_id)
+                except HueBridgeError as error:
+                    print(f"  Error turning off light: {error}")
+                    continue
+
+                # Ask user for the light ID
+                dlg_input = gui.Dlg(title=f"Light {idx}/{len(lights_on)}: {name}")
+                dlg_input.addText(f"Light '{name}' (ID: {resource_id}) is now OFF")
+                dlg_input.addText("What is the location ID for this light?")
+                dlg_input.addText("(e.g., G1, G2, H1, etc.)")
+                dlg_input.addField("Location ID:", "")
+                dlg_input.show()
+
+                if not dlg_input.OK:
+                    print("  User cancelled. Turning light back on...")
+                    try:
+                        self.turn_light_on(resource_id)
+                    except HueBridgeError as error:
+                        print(f"  Error turning on light: {error}")
+                    continue
+
+                location_id = dlg_input.data[0].strip().upper()
+
+                # Update the mapping
+                if location_id in mapping:
+                    mapping[location_id] = resource_id
+                    print(f"  Updated mapping: {location_id} -> {resource_id}")
+                else:
+                    print(
+                        f"  Warning: Location ID '{location_id}' not found in mapping"
+                    )
+                    # Still update it
+                    mapping[location_id] = resource_id
+
+                # Save the updated mapping
+                _save_hue_mapping(csv_filepath, mapping)
+                self.mapping = mapping.copy()
+                print(f"  Mapping saved to {csv_filepath}")
+
+                # Turn the light back on
+                print("  Turning light back on...")
+                try:
+                    self.turn_light_on(resource_id)
+                except HueBridgeError as error:
+                    print(f"  Error turning on light: {error}")
+
+            print("\n✓ Light mapping completed!")
+
+        except HueBridgeError as error:
+            print(f"Could not list lights: {error}")
+            return
+
+
+def _load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str]:
+    """Load a location-to-resource-ID mapping from a CSV file."""
     import csv
 
     mapping = {}
@@ -423,8 +767,8 @@ def load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str
     return mapping
 
 
-def save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
-    """Save a light-location mapping to a CSV file."""
+def _save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
+    """Save a location-to-resource-ID mapping to a CSV file."""
     import csv
 
     with open(filepath, "w", newline="") as f:
@@ -432,177 +776,3 @@ def save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
         writer.writeheader()
         for location, resource_id in mapping.items():
             writer.writerow({"location": location, "resource_id": resource_id})
-
-
-def discover_and_list_lights() -> None:
-    """Discover and print the lights known by the configured bridge."""
-    hue = HueBridgeClient()
-
-    # 1. Confirm connection
-    print("Checking bridge connection...")
-    try:
-        bridge_response = hue.get_bridge()
-        bridge_data = bridge_response.get("data", [])
-        print("Connected to Hue Bridge.")
-
-        if bridge_data:
-            print(f"Bridge ID: {bridge_data[0].get('id')}")
-    except HueBridgeError as error:
-        print(f"Connection failed: {error}")
-        return
-
-    # 2. Begin discovery and wait for the bridge to finish scanning
-    print("\nStarting device discovery...")
-    try:
-        discovery_response = hue.start_device_discovery()
-        print(json.dumps(discovery_response, indent=2))
-
-        print("\nWaiting for the bridge to finish searching...")
-        discovery_result = hue.wait_for_discovery()
-        newly_found = {
-            key: value for key, value in discovery_result.items() if key != "lastscan"
-        }
-        print(f"Discovery finished. Newly found lights: {len(newly_found)}")
-        if newly_found:
-            print(json.dumps(newly_found, indent=2))
-
-    except HueBridgeError as error:
-        print(f"Device discovery failed: {error}")
-        return
-
-    # 3. List all lights currently known
-    print("\nListing lights...")
-    try:
-        lights = hue.list_lights()
-
-        if not lights:
-            print("No lights found.")
-            return
-
-        for light in lights:
-            metadata = light.get("metadata", {})
-            name = metadata.get("name", "Unnamed light")
-            light_id = light.get("id")
-            is_on = light.get("on", {}).get("on")
-
-            print(f"- {name}")
-            print(f"  Light resource ID: {light_id}")
-            print(f"  On: {is_on}")
-
-    except HueBridgeError as error:
-        print(f"Could not list lights: {error}")
-
-
-def map_lights_interactive() -> None:
-    """Map lights to locations interactively by turning them off one at a time."""
-    import os
-
-    from psychopy import gui
-
-    dlg = gui.Dlg(title="Hue Bridge Connection")
-    dlg.addText("Click OK to start light mapping")
-    dlg.addText(
-        "Each time, one light will be turned off among all lights,\n"
-        "and you will need to enter where the light is (according to Qian's map)"
-    )
-    dlg.show()
-
-    if not dlg.OK:
-        print("Cancelled by user")
-        return
-
-    hue = HueBridgeClient()
-
-    # Verify connection
-    print("Checking bridge connection...")
-    try:
-        hue.get_bridge()
-        print("Connected to Hue Bridge.")
-    except HueBridgeError as error:
-        print(f"Connection failed: {error}")
-        return
-
-    # Get the CSV file path
-    csv_filepath = os.path.join(os.path.dirname(__file__), "hue_mapping.csv")
-
-    # Load existing mapping
-    mapping = load_hue_mapping(csv_filepath)
-
-    # List all lights
-    print("\nListing lights...")
-    try:
-        lights = hue.list_lights()
-
-        if not lights:
-            print("No lights found.")
-            return
-
-        # Filter lights that are currently on
-        lights_on = [light for light in lights if light.get("on", {}).get("on") is True]
-
-        if not lights_on:
-            print("No lights are currently on.")
-            return
-
-        print(f"Found {len(lights_on)} lights that are on.")
-
-        # Process each light that is on
-        for idx, light in enumerate(lights_on, 1):
-            metadata = light.get("metadata", {})
-            name = metadata.get("name", "Unnamed light")
-            resource_id = light.get("id")
-
-            print(f"\n[{idx}/{len(lights_on)}] Processing light: {name}")
-            print(f"  Resource ID: {resource_id}")
-
-            # Turn off the light
-            print("  Turning off...")
-            try:
-                hue.turn_light_off(resource_id)
-            except HueBridgeError as error:
-                print(f"  Error turning off light: {error}")
-                continue
-
-            # Ask user for the light ID
-            dlg_input = gui.Dlg(title=f"Light {idx}/{len(lights_on)}: {name}")
-            dlg_input.addText(f"Light '{name}' (ID: {resource_id}) is now OFF")
-            dlg_input.addText("What is the location ID for this light?")
-            dlg_input.addText("(e.g., G1, G2, H1, etc.)")
-            dlg_input.addField("Location ID:", "")
-            dlg_input.show()
-
-            if not dlg_input.OK:
-                print("  User cancelled. Turning light back on...")
-                try:
-                    hue.turn_light_on(resource_id)
-                except HueBridgeError as error:
-                    print(f"  Error turning on light: {error}")
-                continue
-
-            location_id = dlg_input.data[0].strip().upper()
-
-            # Update the mapping
-            if location_id in mapping:
-                mapping[location_id] = resource_id
-                print(f"  Updated mapping: {location_id} -> {resource_id}")
-            else:
-                print(f"  Warning: Location ID '{location_id}' not found in mapping")
-                # Still update it
-                mapping[location_id] = resource_id
-
-            # Save the updated mapping
-            save_hue_mapping(csv_filepath, mapping)
-            print(f"  Mapping saved to {csv_filepath}")
-
-            # Turn the light back on
-            print("  Turning light back on...")
-            try:
-                hue.turn_light_on(resource_id)
-            except HueBridgeError as error:
-                print(f"  Error turning on light: {error}")
-
-        print("\n✓ Light mapping completed!")
-
-    except HueBridgeError as error:
-        print(f"Could not list lights: {error}")
-        return

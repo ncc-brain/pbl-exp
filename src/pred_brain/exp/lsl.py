@@ -121,15 +121,17 @@ def start_audio_capture(
 def stop_audio_capture(process, timeout=5):
     """Stop audio capture and wait for the process to exit.
 
-    If the process does not exit within ``timeout`` seconds after termination
-    is requested, it is killed.
+    On Windows, termination is forceful; it does not request a graceful
+    shutdown from the audio-capture process. If the process does not exit
+    within ``timeout`` seconds, it is killed.
 
     Parameters
     ----------
     process : subprocess.Popen
         Audio-capture process returned by :func:`start_audio_capture`.
     timeout : float, default=5
-        Maximum number of seconds to wait for graceful termination.
+        Maximum number of seconds to wait for the process to exit after
+        termination is requested.
     """
     if process.poll() is not None:
         return

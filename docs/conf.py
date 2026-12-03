@@ -15,12 +15,14 @@ extensions = [
 ]
 autosummary_generate = True
 numpydoc_show_class_members = True
+numpydoc_class_members_toctree = False
 templates_path = ["_templates"]
 
 html_theme = "pydata_sphinx_theme"
 html_theme_options = {
     "github_url": "https://github.com/ncc-brain/pbl-exp",
     "navbar_align": "right",
+    "show_toc_level": 2,
 }
 
 intersphinx_mapping = {

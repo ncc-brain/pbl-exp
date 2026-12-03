@@ -24,7 +24,7 @@ API reference and examples.
 
 ## Modules and functionality
 
-### `pupil_labs`
+### [`pupil_labs`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.pupil_labs.html)
 
 Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
 
@@ -32,7 +32,7 @@ Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
 - Verify the active recording template and optionally update its data
 - Send timestamped events to the device (with [offset correction](https://pupil-labs.github.io/pl-realtime-api/dev/methods/simple/remote-control/#with-manual-clock-offset-correction))
 
-### `lsl`
+### [`lsl`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.lsl.html)
 
 Provides helpers for Lab Streaming Layer (LSL) and LabRecorder:
 
@@ -40,27 +40,11 @@ Provides helpers for Lab Streaming Layer (LSL) and LabRecorder:
 - Check whether one or more streams are available
 - Launch, configure, and control LabRecorder
 
-### `markers`
+### [`markers`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.markers.html)
 
 Generates AprilTag and ArUco fiducial markers as PsychoPy stimuli, with optional automatic positioning around the display.
 
-### `hue`
+### [`hue`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.hue.html)
 
-Provides a small Philips Hue Bridge client for discovering, listing, and
-controlling lights.
-
-Control a light by its location from `hue_mapping.csv`:
-
-```python
-from pred_brain.exp.hue import HueBridgeClient
-
-hue = HueBridgeClient()
-hue.set_light("G1")                  # on
-hue.set_light("G1", brightness=40)   # on at 40 %
-hue.set_light("G1", on=False)        # off
-hue.turn_light_on_for("G1", 2.0, brightness=80)  # on, wait 2 s (blocking), off
-hue.set_all_lights(brightness=20)    # every mapped light on at 20 %
-hue.set_all_lights(on=False)         # every mapped light off
-```
-
-An unknown location raises `KeyError`; a location without a resource ID emits `UserWarning`, does not contact the bridge, and the method returns `False`. The mapping is loaded once when the client is created; pass `HueBridgeClient(mapping_filepath=...)` to use a different CSV.
+Provides a small Philips Hue Bridge client for discovering and controlling
+lights.

@@ -2,7 +2,7 @@ API reference
 =============
 
 .. autosummary::
-   :toctree: generated
+   :toctree: modules
 
    pred_brain.exp.pupil_labs
    pred_brain.exp.markers
