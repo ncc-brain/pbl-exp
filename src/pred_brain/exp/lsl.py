@@ -349,7 +349,7 @@ def start_recording_lab_recorder(port: int = 22345, select_all_streams: bool = T
     update_lab_recorder(port)
     with socket.create_connection(("localhost", port)) as sock:
         if select_all_streams:
-            sock.sendall(b"select_all\n")
+            sock.sendall(b"select all\n")
         sock.sendall(b"start\n")
         logging.info("Sent start command to LabRecorder.")
 
