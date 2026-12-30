@@ -74,3 +74,9 @@ finally:
 The light locations in the room are shown below:
 
 ![Plan of the Hue light locations in the RUB GAFO Exploration Room](https://raw.githubusercontent.com/ncc-brain/pbl-exp/main/assets/lights.jpg)
+
+### [`utils`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.utils.html)
+
+Provides general system utilities for running experiments:
+
+- Connect a Windows machine to a saved Wi-Fi profile and wait until connected
