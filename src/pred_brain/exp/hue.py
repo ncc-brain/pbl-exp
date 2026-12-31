@@ -15,11 +15,15 @@ Endpoints:
 
 from __future__ import annotations
 
+import csv
 import json
+import logging
 import math
+import os
 import ssl
 import time
 import warnings
+from numbers import Real
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -27,12 +31,47 @@ from urllib.request import Request, urlopen
 
 APPLICATION_KEY = "193x0n5CVFz5E1FaYdaMFlZoFzf78vx5fI0klDEa"
 BRIDGE_IP = "192.168.0.100"
+BRIDGE_IP_ENV_VAR = "HUE_BRIDGE_IP"
+APPLICATION_KEY_ENV_VAR = "HUE_APPLICATION_KEY"
 VERIFY_TLS = False
-REQUEST_TIMEOUT_SECONDS = 10
+REQUEST_TIMEOUT_SECONDS = 10.0
+
+logger = logging.getLogger(__name__)
 
 
 class HueBridgeError(RuntimeError):
     """Raised when the Hue Bridge cannot be contacted or rejects a request."""
+
+
+def _validate_positive_finite(value: float, name: str) -> float:
+    """Validate that ``value`` is a positive finite real number (not ``bool``)."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a real number, not {type(value).__name__}.")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError(f"{name} must be a positive finite number of seconds.")
+    return numeric
+
+
+def _validate_light_settings(on: bool, brightness: float | None) -> float | None:
+    """Validate light power and optional brightness percentage."""
+    if not isinstance(on, bool):
+        raise TypeError(f"on must be a Boolean, not {type(on).__name__}.")
+
+    if brightness is None:
+        return None
+
+    if isinstance(brightness, bool) or not isinstance(brightness, Real):
+        raise TypeError(
+            f"brightness must be a real number or None, not {type(brightness).__name__}."
+        )
+    if not on:
+        raise ValueError("brightness can only be set when on is True.")
+
+    numeric_brightness = float(brightness)
+    if not math.isfinite(numeric_brightness) or not 0 <= numeric_brightness <= 100:
+        raise ValueError("brightness must be between 0 and 100 (percent).")
+    return numeric_brightness
 
 
 class HueBridgeClient:
@@ -65,43 +104,83 @@ class HueBridgeClient:
 
     def __init__(
         self,
-        bridge_ip: str = BRIDGE_IP,
-        application_key: str = APPLICATION_KEY,
+        bridge_ip: str | None = None,
+        application_key: str | None = None,
         verify_tls: bool = VERIFY_TLS,
-        timeout: int = REQUEST_TIMEOUT_SECONDS,
-        mapping_filepath: str | None = None,
+        timeout: float = REQUEST_TIMEOUT_SECONDS,
+        mapping_filepath: str | Path | None = None,
     ) -> None:
         """Create a Hue Bridge client.
 
         The location-to-resource-ID mapping is loaded once here, from
         ``mapping_filepath`` or by default the ``hue_mapping.csv`` next to this
-        module. A missing file raises FileNotFoundError.
+        module. A missing file raises ``FileNotFoundError``.
 
         Parameters
         ----------
-        bridge_ip : str, default=BRIDGE_IP
-            Bridge IP address, with or without an ``http(s)://`` prefix.
-        application_key : str, default=APPLICATION_KEY
-            Hue application key used to authenticate requests.
+        bridge_ip : str or None, default=None
+            Bridge IP address, with or without an ``http(s)://`` prefix. If
+            ``None``, the ``HUE_BRIDGE_IP`` environment variable is used,
+            falling back to :data:`BRIDGE_IP`.
+        application_key : str or None, default=None
+            Hue application key used to authenticate requests. If ``None``,
+            the ``HUE_APPLICATION_KEY`` environment variable is used, falling
+            back to :data:`APPLICATION_KEY`.
         verify_tls : bool, default=VERIFY_TLS
             Whether to validate the bridge's TLS certificate.
-        timeout : int, default=REQUEST_TIMEOUT_SECONDS
-            Request timeout in seconds.
-        mapping_filepath : str, optional
+        timeout : float, default=REQUEST_TIMEOUT_SECONDS
+            Request timeout in seconds. Must be a positive finite number.
+        mapping_filepath : str, pathlib.Path, or None, default=None
             CSV path with ``location`` and ``resource_id`` columns. If omitted,
-            use the package's ``hue_mapping.csv``.
+            uses the package's bundled ``hue_mapping.csv``.
 
         Raises
         ------
+        TypeError
+            If ``bridge_ip``, ``application_key``, ``verify_tls``, or
+            ``timeout`` has an invalid type.
+        ValueError
+            If ``bridge_ip`` or ``application_key`` is missing/empty, if
+            ``timeout`` is not positive and finite, or if the mapping CSV is
+            missing required columns.
         FileNotFoundError
             If the selected mapping CSV does not exist.
         """
-        # Supports either "192.168.0.100" or "https://192.168.0.100"
-        bridge_ip = bridge_ip.removeprefix("https://").removeprefix("http://")
-        self.bridge_url = f"https://{bridge_ip.rstrip('/')}"
+        if bridge_ip is None:
+            bridge_ip = os.environ.get(BRIDGE_IP_ENV_VAR, BRIDGE_IP)
+        if not isinstance(bridge_ip, str):
+            raise TypeError(
+                f"bridge_ip must be a string or None, not {type(bridge_ip).__name__}."
+            )
+        bridge_ip = (
+            bridge_ip.strip()
+            .removeprefix("https://")
+            .removeprefix("http://")
+            .rstrip("/")
+        )
+        if not bridge_ip:
+            raise ValueError("bridge_ip must be a non-empty string.")
+
+        if application_key is None:
+            application_key = os.environ.get(APPLICATION_KEY_ENV_VAR, APPLICATION_KEY)
+        if not isinstance(application_key, str):
+            raise TypeError(
+                "application_key must be a string or None, "
+                f"not {type(application_key).__name__}."
+            )
+        application_key = application_key.strip()
+        if not application_key:
+            raise ValueError("application_key must be a non-empty string.")
+
+        if not isinstance(verify_tls, bool):
+            raise TypeError(
+                f"verify_tls must be a Boolean, not {type(verify_tls).__name__}."
+            )
+
+        self.bridge_url = f"https://{bridge_ip}"
         self.base_url = f"{self.bridge_url}/clip/v2"
         self.application_key = application_key
-        self.timeout = timeout
+        self.timeout = _validate_positive_finite(timeout, "timeout")
 
         # Hue Bridge certificates are usually not publicly trusted.
         self.ssl_context = (
@@ -111,8 +190,10 @@ class HueBridgeClient:
         )
 
         if mapping_filepath is None:
-            mapping_filepath = str(Path(__file__).with_name("hue_mapping.csv"))
-        self.mapping_filepath = str(Path(mapping_filepath).resolve())
+            mapping_path = Path(__file__).with_name("hue_mapping.csv")
+        else:
+            mapping_path = Path(mapping_filepath)
+        self.mapping_filepath = str(mapping_path.resolve())
         self.mapping = _load_hue_mapping(self.mapping_filepath, missing_ok=False)
 
     def _request(
@@ -122,7 +203,6 @@ class HueBridgeClient:
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send one request to the Hue v2 API and return its JSON response."""
-
         url = f"{self.base_url}/{path.lstrip('/')}"
 
         headers = {
@@ -163,7 +243,7 @@ class HueBridgeClient:
 
         except TimeoutError as error:
             raise HueBridgeError(
-                f"Timed out while connecting to Hue Bridge at {self.base_url}"
+                f"Timed out while connecting to Hue Bridge at {self.base_url}."
             ) from error
 
         try:
@@ -220,7 +300,7 @@ class HueBridgeClient:
 
         except TimeoutError as error:
             raise HueBridgeError(
-                f"Timed out while connecting to Hue Bridge at {self.bridge_url}"
+                f"Timed out while connecting to Hue Bridge at {self.bridge_url}."
             ) from error
 
         try:
@@ -246,16 +326,31 @@ class HueBridgeClient:
         return result
 
     def get_bridge(self) -> dict[str, Any]:
-        """
-        Request the bridge resource.
+        """Request the Hue v2 bridge resource.
 
         If this returns successfully, the bridge is reachable and the
         application key was accepted.
+
+        Returns
+        -------
+        dict of str to Any
+            JSON response returned by ``GET /clip/v2/resource/bridge``.
+
+        Raises
+        ------
+        HueBridgeError
+            If the bridge cannot be reached or rejects the request.
         """
         return self._request("GET", "/resource/bridge")
 
     def is_connected(self) -> bool:
-        """Return True only if the bridge is reachable and accepts the key."""
+        """Return ``True`` only if the bridge is reachable and accepts the key.
+
+        Returns
+        -------
+        bool
+            ``True`` when :meth:`get_bridge` succeeds; otherwise ``False``.
+        """
         try:
             self.get_bridge()
             return True
@@ -265,8 +360,18 @@ class HueBridgeClient:
     def start_device_discovery(self) -> Any:
         """Start searching for new lights through the Hue API v1 endpoint.
 
-        The discovery command is POST /api/<application_key>/lights.
+        The discovery command is ``POST /api/<application_key>/lights``.
         Ensure that the bulbs are powered on and ready to be paired.
+
+        Returns
+        -------
+        Any
+            Parsed JSON response returned by the bridge.
+
+        Raises
+        ------
+        HueBridgeError
+            If the bridge request fails or returns an API v1 error.
         """
         return self._request_v1("POST", "/lights")
 
@@ -276,6 +381,16 @@ class HueBridgeClient:
         While discovery is running, the response's ``lastscan`` field is
         usually ``"active"``. Once complete, it contains the scan timestamp
         and any newly discovered lights.
+
+        Returns
+        -------
+        dict of str to Any
+            JSON mapping returned by ``GET /api/<application_key>/lights/new``.
+
+        Raises
+        ------
+        HueBridgeError
+            If the request fails or the bridge returns a non-dictionary body.
         """
         response = self._request_v1("GET", "/lights/new")
         if not isinstance(response, dict):
@@ -287,11 +402,31 @@ class HueBridgeClient:
         timeout: float = 100.0,
         poll_interval: float = 2.0,
     ) -> dict[str, Any]:
-        """Wait until the bridge reports that light discovery has finished."""
-        if timeout <= 0:
-            raise ValueError("timeout must be greater than zero")
-        if poll_interval <= 0:
-            raise ValueError("poll_interval must be greater than zero")
+        """Wait until the bridge reports that light discovery has finished.
+
+        Parameters
+        ----------
+        timeout : float, default=100.0
+            Maximum number of seconds to wait for discovery to complete.
+        poll_interval : float, default=2.0
+            Interval in seconds between status polls.
+
+        Returns
+        -------
+        dict of str to Any
+            Final discovery response returned by :meth:`get_new_lights`.
+
+        Raises
+        ------
+        TypeError
+            If ``timeout`` or ``poll_interval`` is not a real number.
+        ValueError
+            If ``timeout`` or ``poll_interval`` is not positive and finite.
+        HueBridgeError
+            If a bridge request fails or discovery does not finish in time.
+        """
+        timeout = _validate_positive_finite(timeout, "timeout")
+        poll_interval = _validate_positive_finite(poll_interval, "poll_interval")
 
         deadline = time.monotonic() + timeout
         while True:
@@ -302,16 +437,25 @@ class HueBridgeClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise HueBridgeError(
-                    f"Light discovery did not finish within {timeout:g} seconds"
+                    f"Light discovery did not finish within {timeout:g} seconds."
                 )
             time.sleep(min(poll_interval, remaining))
 
     def list_lights(self) -> list[dict[str, Any]]:
-        """
-        Return all Hue v2 light resources currently known by the bridge.
+        """Return all Hue v2 light resources currently known by the bridge.
 
         The returned list can include old/disconnected lights until those
         devices are explicitly deleted from the bridge.
+
+        Returns
+        -------
+        list of dict
+            Light resource dictionaries from ``response["data"]``.
+
+        Raises
+        ------
+        HueBridgeError
+            If the bridge request fails.
         """
         response = self._request("GET", "/resource/light")
         return response.get("data", [])
@@ -321,16 +465,28 @@ class HueBridgeClient:
 
         Leading and trailing whitespace is removed from ``name``.
 
+        Parameters
+        ----------
+        light_id : str
+            Hue v2 light resource ID.
+        name : str
+            New light name.
+
+        Returns
+        -------
+        dict of str to Any
+            JSON response returned by the bridge.
+
         Raises
         ------
         ValueError
-            If the name is empty after stripping whitespace.
+            If ``name`` is empty after stripping whitespace.
         HueBridgeError
             If the bridge request fails or reports an error.
         """
         name = name.strip()
         if not name:
-            raise ValueError("Light name cannot be empty")
+            raise ValueError("name must be a non-empty string.")
 
         response = self._request(
             "PUT",
@@ -376,20 +532,62 @@ class HueBridgeClient:
         return renamed
 
     def turn_light_on(self, light_id: str) -> dict[str, Any]:
-        """Turn on a light by its resource ID."""
-        return self._request(
+        """Turn on a light by its resource ID.
+
+        Parameters
+        ----------
+        light_id : str
+            Hue v2 light resource ID.
+
+        Returns
+        -------
+        dict of str to Any
+            JSON response returned by the bridge.
+
+        Raises
+        ------
+        HueBridgeError
+            If the bridge request fails or reports an API error.
+        """
+        response = self._request(
             "PUT",
             f"/resource/light/{light_id}",
             payload={"on": {"on": True}},
         )
+        if response.get("errors"):
+            raise HueBridgeError(
+                f"Hue API error turning light on: {response['errors']}"
+            )
+        return response
 
     def turn_light_off(self, light_id: str) -> dict[str, Any]:
-        """Turn off a light by its resource ID."""
-        return self._request(
+        """Turn off a light by its resource ID.
+
+        Parameters
+        ----------
+        light_id : str
+            Hue v2 light resource ID.
+
+        Returns
+        -------
+        dict of str to Any
+            JSON response returned by the bridge.
+
+        Raises
+        ------
+        HueBridgeError
+            If the bridge request fails or reports an API error.
+        """
+        response = self._request(
             "PUT",
             f"/resource/light/{light_id}",
             payload={"on": {"on": False}},
         )
+        if response.get("errors"):
+            raise HueBridgeError(
+                f"Hue API error turning light off: {response['errors']}"
+            )
+        return response
 
     def _set_light(
         self,
@@ -398,15 +596,11 @@ class HueBridgeClient:
         brightness: float | None,
     ) -> None:
         """Send an on/off and optional brightness (percent) command."""
-        if brightness is not None:
-            if not on:
-                raise ValueError("brightness can only be set when on=True")
-            if not math.isfinite(brightness) or not 0 <= brightness <= 100:
-                raise ValueError("brightness must be between 0 and 100 (percent)")
+        numeric_brightness = _validate_light_settings(on, brightness)
 
         payload: dict[str, Any] = {"on": {"on": on}}
-        if brightness is not None:
-            payload["dimming"] = {"brightness": float(brightness)}
+        if numeric_brightness is not None:
+            payload["dimming"] = {"brightness": numeric_brightness}
 
         response = self._request("PUT", f"/resource/light/{light_id}", payload=payload)
         if response.get("errors"):
@@ -415,11 +609,11 @@ class HueBridgeClient:
     def _resolve_light_id(self, location: str, stacklevel: int) -> str | None:
         """Return the resource ID for a location, or None (with a warning) if empty."""
         if location not in self.mapping:
-            raise KeyError(f"Location {location!r} not found in Hue mapping")
+            raise KeyError(f"Location {location!r} not found in Hue mapping.")
         light_id = self.mapping[location]
         if not light_id:
             warnings.warn(
-                f"Location {location!r} has no Hue light resource ID",
+                f"Location {location!r} has no Hue light resource ID.",
                 UserWarning,
                 stacklevel=stacklevel,
             )
@@ -440,7 +634,7 @@ class HueBridgeClient:
             Location key in the loaded mapping.
         on : bool, default=True
             Whether to turn the light on or off.
-        brightness : float, optional
+        brightness : float or None, default=None
             Brightness percentage from 0 to 100. Requires ``on=True``; Hue
             treats 0 as the dimmest setting, not off. If omitted, the current
             brightness is kept.
@@ -448,22 +642,25 @@ class HueBridgeClient:
         Returns
         -------
         bool
-            True if the command was accepted by the bridge; False if the
-            location has no resource ID.
+            ``True`` if the command was accepted by the bridge; ``False`` if
+            the location has no resource ID.
 
         Raises
         ------
         KeyError
             If ``location`` is not in the mapping.
+        TypeError
+            If ``on`` or ``brightness`` has an invalid type.
         ValueError
             If ``brightness`` is outside 0-100 or is provided with ``on=False``.
         HueBridgeError
             If the bridge request fails.
         """
+        numeric_brightness = _validate_light_settings(on, brightness)
         light_id = self._resolve_light_id(location, stacklevel=3)
         if light_id is None:
             return False
-        self._set_light(light_id, on, brightness)
+        self._set_light(light_id, on, numeric_brightness)
         return True
 
     def set_all_lights(
@@ -477,7 +674,7 @@ class HueBridgeClient:
         ----------
         on : bool, default=True
             Whether to turn the lights on or off.
-        brightness : float, optional
+        brightness : float or None, default=None
             Brightness percentage from 0 to 100, as in :meth:`set_light`.
 
         Returns
@@ -487,18 +684,21 @@ class HueBridgeClient:
 
         Raises
         ------
+        TypeError
+            If ``on`` or ``brightness`` has an invalid type.
         ValueError
             If ``brightness`` is outside 0-100 or is provided with ``on=False``.
         HueBridgeError
             If one or more bridge requests fail.
         """
+        numeric_brightness = _validate_light_settings(on, brightness)
         commanded = []
         errors = []
         for location, light_id in self.mapping.items():
             if not light_id:
                 continue
             try:
-                self._set_light(light_id, on, brightness)
+                self._set_light(light_id, on, numeric_brightness)
             except HueBridgeError as error:
                 errors.append(f"{location}: {error}")
             else:
@@ -526,27 +726,29 @@ class HueBridgeClient:
             Location key in the loaded mapping.
         duration : float
             Positive finite wait time in seconds.
-        brightness : float, optional
+        brightness : float or None, default=None
             Brightness percentage from 0 to 100, as in :meth:`set_light`.
 
         Returns
         -------
         bool
-            True if the light was controlled; False (with a UserWarning) if
-            the location has no resource ID.
+            ``True`` if the light was controlled; ``False`` (with a
+            ``UserWarning``) if the location has no resource ID.
 
         Raises
         ------
         KeyError
             If ``location`` is not in the mapping.
+        TypeError
+            If ``duration`` or ``brightness`` has an invalid type.
         ValueError
             If ``duration`` is not positive and finite, or ``brightness`` is
             invalid.
         HueBridgeError
             If a bridge request fails.
         """
-        if not math.isfinite(duration) or duration <= 0:
-            raise ValueError("duration must be a positive finite number of seconds")
+        duration = _validate_positive_finite(duration, "duration")
+        numeric_brightness = _validate_light_settings(True, brightness)
 
         light_id = self._resolve_light_id(location, stacklevel=3)
         if light_id is None:
@@ -554,7 +756,7 @@ class HueBridgeClient:
 
         from psychopy import core
 
-        self._set_light(light_id, True, brightness)
+        self._set_light(light_id, True, numeric_brightness)
         try:
             core.wait(duration)
         finally:
@@ -623,25 +825,36 @@ class HueBridgeClient:
         except HueBridgeError as error:
             print(f"Could not list lights: {error}")
 
-    def map_lights_interactive(self) -> None:
+    def map_lights_interactive(
+        self,
+        output_filepath: str | Path | None = None,
+    ) -> None:
         """Map currently-on lights to locations using PsychoPy dialogs.
 
         Lights are turned off one at a time for identification and then turned
-        back on. Accepted mappings are saved to this client's mapping CSV and
-        reflected in its in-memory mapping.
+        back on. Accepted mappings are saved to ``output_filepath`` (or this
+        client's configured mapping CSV) and reflected in its in-memory
+        mapping.
+
+        Parameters
+        ----------
+        output_filepath : str, pathlib.Path, or None, default=None
+            Destination CSV path for saving updated mappings. If ``None``,
+            writes to ``self.mapping_filepath``.
         """
         from psychopy import gui
 
-        dlg = gui.Dlg(title="Hue Bridge Connection")
-        dlg.addText("Click OK to start light mapping")
+        dlg = gui.Dlg(title="Hue Bridge connection")
+        dlg.addText("Select OK to start light mapping.")
         dlg.addText(
-            "Each time, one light will be turned off among all lights,\n"
-            "and you will need to enter where the light is (according to Qian's map)"
+            "Each light will be turned off one at a time.\n"
+            "Enter the location ID for the light that turned off "
+            "(according to the room light map)."
         )
         dlg.show()
 
         if not dlg.OK:
-            print("Cancelled by user")
+            print("Light mapping cancelled by user.")
             return
 
         # Verify connection
@@ -653,7 +866,11 @@ class HueBridgeClient:
             print(f"Connection failed: {error}")
             return
 
-        csv_filepath = self.mapping_filepath
+        csv_filepath = (
+            str(Path(output_filepath).resolve())
+            if output_filepath is not None
+            else self.mapping_filepath
+        )
         mapping = self.mapping.copy()
 
         # List all lights
@@ -695,14 +912,17 @@ class HueBridgeClient:
 
                 # Ask user for the light ID
                 dlg_input = gui.Dlg(title=f"Light {idx}/{len(lights_on)}: {name}")
-                dlg_input.addText(f"Light '{name}' (ID: {resource_id}) is now OFF")
-                dlg_input.addText("What is the location ID for this light?")
-                dlg_input.addText("(e.g., G1, G2, H1, etc.)")
+                dlg_input.addText(
+                    f"Light '{name}' (ID: {resource_id}) is currently off."
+                )
+                dlg_input.addText(
+                    "Enter the location ID for this light (e.g., G1, G2, H1):"
+                )
                 dlg_input.addField("Location ID:", "")
                 dlg_input.show()
 
                 if not dlg_input.OK:
-                    print("  User cancelled. Turning light back on...")
+                    print("  Cancelled by user. Turning light back on...")
                     try:
                         self.turn_light_on(resource_id)
                     except HueBridgeError as error:
@@ -714,18 +934,19 @@ class HueBridgeClient:
                 # Update the mapping
                 if location_id in mapping:
                     mapping[location_id] = resource_id
-                    print(f"  Updated mapping: {location_id} -> {resource_id}")
+                    print(f"  Updated mapping: {location_id} -> {resource_id}.")
                 else:
                     print(
-                        f"  Warning: Location ID '{location_id}' not found in mapping"
+                        f"  Warning: Location ID '{location_id}' was not found in the "
+                        "existing mapping; adding a new entry."
                     )
-                    # Still update it
                     mapping[location_id] = resource_id
 
                 # Save the updated mapping
                 _save_hue_mapping(csv_filepath, mapping)
                 self.mapping = mapping.copy()
-                print(f"  Mapping saved to {csv_filepath}")
+                self.mapping_filepath = csv_filepath
+                print(f"  Mapping saved to '{csv_filepath}'.")
 
                 # Turn the light back on
                 print("  Turning light back on...")
@@ -734,37 +955,49 @@ class HueBridgeClient:
                 except HueBridgeError as error:
                     print(f"  Error turning on light: {error}")
 
-            print("\n✓ Light mapping completed!")
+            print("\nLight mapping completed.")
 
         except HueBridgeError as error:
             print(f"Could not list lights: {error}")
             return
 
 
-def _load_hue_mapping(filepath: str, *, missing_ok: bool = True) -> dict[str, str]:
+def _load_hue_mapping(
+    filepath: str | Path, *, missing_ok: bool = True
+) -> dict[str, str]:
     """Load a location-to-resource-ID mapping from a CSV file."""
-    import csv
-
-    mapping = {}
+    mapping: dict[str, str] = {}
     try:
-        with open(filepath, "r") as f:
+        with open(filepath, "r", encoding="utf-8", newline="") as f:
             reader = csv.DictReader(f)
+            if reader.fieldnames is None or not {
+                "location",
+                "resource_id",
+            }.issubset(reader.fieldnames):
+                raise ValueError(
+                    "Hue mapping CSV must contain 'location' and 'resource_id' columns."
+                )
             for row in reader:
-                location = row["location"].strip()
-                resource_id = row["resource_id"].strip()
+                if not any(value and value.strip() for value in row.values()):
+                    continue
+                location = (row.get("location") or "").strip()
+                resource_id = (row.get("resource_id") or "").strip()
                 mapping[location] = resource_id
     except FileNotFoundError:
         if not missing_ok:
             raise
-        print(f"Warning: {filepath} not found")
+        warnings.warn(
+            f"Hue mapping file {filepath!r} not found; using empty mapping.",
+            UserWarning,
+            stacklevel=2,
+        )
+        logger.warning("Hue mapping file %r not found; using empty mapping.", filepath)
     return mapping
 
 
-def _save_hue_mapping(filepath: str, mapping: dict[str, str]) -> None:
+def _save_hue_mapping(filepath: str | Path, mapping: dict[str, str]) -> None:
     """Save a location-to-resource-ID mapping to a CSV file."""
-    import csv
-
-    with open(filepath, "w", newline="") as f:
+    with open(filepath, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["location", "resource_id"])
         writer.writeheader()
         for location, resource_id in mapping.items():

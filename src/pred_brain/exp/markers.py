@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import operator
 import re
+import warnings
 from collections.abc import Iterable, Iterator
 from numbers import Real
 from typing import Literal
@@ -158,6 +159,14 @@ def create_fiducial_marker_stimuli(
 
     marker_ids = _validate_marker_ids(marker_ids)
 
+    if len(set(marker_ids)) != len(marker_ids):
+        warnings.warn(
+            "Duplicate marker IDs provided; fiducial surface tracking requires "
+            "unique marker IDs.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     marker_type, aruco_dictionary = _marker_family_to_dict(marker_family)
     del marker_type
 
@@ -168,6 +177,14 @@ def create_fiducial_marker_stimuli(
         aruco_dictionary,
         margin=margin,
     )
+
+    positions: list[tuple[float, float]] | None = None
+    if auto_layout:
+        positions = _calculate_marker_positions(
+            window_size_pixels=win.size,
+            number_of_markers=len(marker_ids),
+            marker_size_pixels=marker_size_pixels,
+        )
 
     marker_images = _generate_markers(
         marker_family=marker_family,
@@ -194,13 +211,7 @@ def create_fiducial_marker_stimuli(
         )
     ]
 
-    if auto_layout:
-        positions = _calculate_marker_positions(
-            window_size_pixels=win.size,
-            number_of_markers=len(stimuli),
-            marker_size_pixels=marker_size_pixels,
-        )
-
+    if positions is not None:
         for stimulus, position in zip(stimuli, positions, strict=True):
             stimulus.pos = position
 
@@ -247,8 +258,7 @@ def _marker_family_to_dict(
     if not hasattr(cv2, "aruco"):
         raise RuntimeError(
             "The installed OpenCV build does not provide the aruco module. "
-            "Install a build that includes OpenCV's contributed modules, "
-            "such as 'opencv-contrib-python'."
+            "Install 'opencv-python>=4.7' (or an OpenCV build with aruco support)."
         )
 
     normalized_family = marker_family.strip().lower()
