@@ -1,6 +1,11 @@
 API reference
 =============
 
+The public helper functions and client classes
+(:class:`~pred_brain.exp.hue.HueBridgeClient`,
+:class:`~pred_brain.exp.lsl.LabRecorder`) are also lazily re-exported from the
+top-level :mod:`pred_brain.exp` package.
+
 .. autosummary::
    :toctree: modules
 

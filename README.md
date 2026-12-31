@@ -26,6 +26,10 @@ references and complete examples.
 
 ## Modules and functionality
 
+Public helper functions and client classes (`HueBridgeClient`, `LabRecorder`)
+can be imported either from their submodule (e.g., `pred_brain.exp.lsl`) or
+lazily from the top-level `pred_brain.exp` package.
+
 ### [`pupil_labs`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.pupil_labs.html)
 
 Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
@@ -36,11 +40,12 @@ Supports connecting to and configuring a Pupil Labs eye tracker (such as Neon):
 
 ### [`lsl`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.lsl.html)
 
-Provides helpers for Lab Streaming Layer (LSL) and LabRecorder:
+Provides helpers for Lab Streaming Layer (LSL), audio capture, and LabRecorder:
 
 - Create an LSL string-marker outlet
-- Check whether one or more streams are available
-- Launch, configure, and control LabRecorder
+- Start and stop `AudioCaptureCLI` streams
+- Check whether one or more streams are available (exact or regex matching)
+- Launch, configure, and control LabRecorder via `LabRecorder`
 
 ### [`markers`](https://ncc-brain.github.io/pbl-exp/api/modules/pred_brain.exp.markers.html)
 

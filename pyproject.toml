@@ -9,11 +9,17 @@ description = "Helper functions for running experiments at the Predictive Brain 
 readme = "README.md"
 authors = [{ name = "Qian Chu", email = "qianchu99@gmail.com" }]
 requires-python = ">=3.10"
-dependencies = ["psychopy", "pupil-labs-realtime-api", "sr-research-pylink", "pylsl"]
+dependencies = [
+    "numpy",
+    "opencv-python>=4.7",
+    "psychopy",
+    "pupil-labs-realtime-api",
+    "pylsl",
+]
 
 [project.optional-dependencies]
 docs = ["sphinx", "pydata-sphinx-theme", "numpydoc", "myst-parser"]
-dev = ["pre-commit"]
+dev = ["pre-commit", "ruff"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
