@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import subprocess
 import sys
@@ -13,7 +14,10 @@ from numbers import Real
 
 __all__ = ["connect_saved_wifi"]
 
+logger = logging.getLogger(__name__)
+
 _POLL_INTERVAL_SECONDS = 0.5
+_MIN_QUERY_TIMEOUT_SECONDS = 1.0
 _WLAN_API_VERSION = 2
 _WLAN_MAX_NAME_LENGTH = 256
 _NDIS_IF_MAX_STRING_SIZE = 256
@@ -240,7 +244,9 @@ def _resolve_wifi_interface(
     )
 
 
-def _connected_profile_names(interface: str) -> list[str]:
+def _connected_profile_names(
+    interface: str, *, timeout: float | None = None
+) -> list[str]:
     """Return active Windows network profile names on ``interface``."""
     escaped = interface.replace("'", "''")
     command = (
@@ -262,79 +268,93 @@ def _connected_profile_names(interface: str) -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout,
             check=True,
         )
     except FileNotFoundError as error:
         raise RuntimeError("PowerShell is not available on this system.") from error
     except subprocess.CalledProcessError as error:
         details = (error.stderr or error.stdout or "").strip()
-        message = f"Failed to query active network profile for interface '{interface}'"
         if details:
-            message = f"{message}\n{details}"
+            message = (
+                f"Failed to query active network profile for interface "
+                f"'{interface}': {details}"
+            )
+        else:
+            message = (
+                f"Failed to query active network profile for interface '{interface}'."
+            )
         raise RuntimeError(message) from error
 
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def _is_connected_to_ssid(interface: str, ssid: str) -> bool:
-    """Return ``True`` if ``interface`` has an active profile named ``ssid``."""
-    return ssid in _connected_profile_names(interface)
+def _is_connected_to_profile(
+    interface: str, profile_name: str, *, timeout: float | None = None
+) -> bool:
+    """Return ``True`` if ``interface`` has an active profile named ``profile_name``."""
+    return profile_name in _connected_profile_names(interface, timeout=timeout)
 
 
 def connect_saved_wifi(
     ssid: str,
     interface: str | None = None,
     timeout: float = 15.0,
+    *,
+    profile_name: str | None = None,
 ) -> None:
     """Connect to a saved Windows Wi-Fi profile and wait until connected.
 
-    The saved profile matching ``ssid`` is assigned the highest auto-connect
-    priority on the selected wireless interface via the Windows Native Wi-Fi
-    API (``wlanapi.dll``). If the interface already has an active Windows
-    network profile named ``ssid``, the function returns immediately.
-    Otherwise, it disconnects the interface, initiates a connection to
-    ``ssid``, and polls ``Get-NetConnectionProfile`` until Windows reports an
-    active network profile matching ``ssid``.
+    The saved profile is assigned the highest auto-connect priority on the
+    selected wireless interface via the Windows Native Wi-Fi API
+    (``wlanapi.dll``). If the interface already has an active Windows network
+    profile matching ``profile_name`` (or ``ssid``), the function returns
+    immediately. Otherwise, it disconnects the interface, initiates a
+    connection, and polls ``Get-NetConnectionProfile`` until Windows reports
+    the expected active network profile.
 
     Parameters
     ----------
     ssid : str
-        Name (SSID) of a saved Wi-Fi profile on this machine.
+        Name (SSID) of a saved Wi-Fi network on this machine.
     interface : str or None, default=None
         Alias of the Windows wireless interface (for example, ``"Wi-Fi"`` or
         ``"WLAN"``). If ``None``, the first wireless interface reported by
         ``WlanEnumInterfaces`` is used.
     timeout : float, default=15.0
         Maximum number of seconds to wait for the wireless interface to
-        connect to ``ssid``. Must be a positive finite number.
+        connect. Must be a positive finite number.
+    profile_name : str or None, default=None
+        Saved Windows Wi-Fi / network profile name if it differs from ``ssid``
+        (for example, when Windows appended ``" 2"`` to a profile name). When
+        ``None``, ``ssid`` is used.
 
     Raises
     ------
     RuntimeError
         If called on a non-Windows platform, if no matching wireless interface
         is found, if a Windows Native Wi-Fi API call fails (for example, when
-        no saved profile matches ``ssid``), or if querying the active network
-        profile fails.
+        no saved profile matches ``profile_name``), or if querying the active
+        network profile fails.
     TypeError
-        If ``ssid``, ``interface``, or ``timeout`` has an invalid type.
+        If ``ssid``, ``interface``, ``timeout``, or ``profile_name`` has an
+        invalid type.
     ValueError
-        If ``ssid`` or ``interface`` is empty, or if ``timeout`` is not a
-        positive finite number.
+        If ``ssid``, ``interface``, or ``profile_name`` is empty, or if
+        ``timeout`` is not a positive finite number.
     TimeoutError
-        If the interface does not report a connection to ``ssid`` within
-        ``timeout`` seconds.
+        If the interface does not report a connection within ``timeout``
+        seconds.
 
     Notes
     -----
-    This function is Windows-only and requires an existing saved Wi-Fi profile
-    whose profile name matches ``ssid``.
+    This function is Windows-only and requires an existing saved Wi-Fi profile.
 
     Unlike ``netsh wlan show interfaces``, interface discovery uses
     ``WlanEnumInterfaces`` and connection polling uses PowerShell's
     ``Get-NetConnectionProfile`` (backed by the Windows Network List Manager),
     avoiding BSSID/radio queries that require Windows Location permission on
-    Windows 11 24H2+. Connection status relies on the Windows network profile
-    name matching ``ssid`` (the default for Wi-Fi networks).
+    Windows 11 24H2+.
     """
     if sys.platform != "win32":
         raise RuntimeError("connect_saved_wifi is only supported on Windows.")
@@ -353,11 +373,22 @@ def connect_saved_wifi(
         if not interface:
             raise ValueError("interface must be a non-empty string or None.")
 
+    if profile_name is not None:
+        if not isinstance(profile_name, str):
+            raise TypeError(
+                "profile_name must be a string or None, "
+                f"not {type(profile_name).__name__}."
+            )
+        if not profile_name.strip():
+            raise ValueError("profile_name must be a non-empty string or None.")
+
     if isinstance(timeout, bool) or not isinstance(timeout, Real):
         raise TypeError(f"timeout must be a real number, not {type(timeout).__name__}.")
     timeout = float(timeout)
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a positive finite number of seconds.")
+
+    target_profile = profile_name if profile_name is not None else ssid
 
     wlanapi, iphlpapi = _load_wlan_dlls()
     with _open_wlan_handle(wlanapi) as handle:
@@ -369,14 +400,20 @@ def connect_saved_wifi(
             wlanapi.WlanSetProfilePosition(
                 handle,
                 ctypes.byref(guid),
-                ssid,
+                target_profile,
                 0,
                 None,
             ),
         )
 
-        # Already connected to the target SSID?
-        if _is_connected_to_ssid(iface, ssid):
+        # Already connected to the target profile?
+        query_timeout = max(_MIN_QUERY_TIMEOUT_SECONDS, timeout)
+        if _is_connected_to_profile(iface, target_profile, timeout=query_timeout):
+            logger.info(
+                "Wi-Fi interface '%s' is already connected to '%s'.",
+                iface,
+                target_profile,
+            )
             return
 
         # Ignore errors when the interface is already disconnected.
@@ -384,7 +421,7 @@ def connect_saved_wifi(
 
         params = _WLAN_CONNECTION_PARAMETERS(
             wlanConnectionMode=_WLAN_CONNECTION_MODE_PROFILE,
-            strProfile=ssid,
+            strProfile=target_profile,
             pDot11Ssid=None,
             pDesiredBssidList=None,
             dot11BssType=_DOT11_BSS_TYPE_ANY,
@@ -399,17 +436,37 @@ def connect_saved_wifi(
                 None,
             ),
         )
+        logger.info(
+            "Requested connection to Wi-Fi profile '%s' on interface '%s'.",
+            target_profile,
+            iface,
+        )
 
-    # Wait until Windows reports an active network profile matching the SSID.
+    # Wait until Windows reports an active network profile matching target_profile.
     deadline = time.monotonic() + timeout
     while True:
-        if _is_connected_to_ssid(iface, ssid):
-            return
+        remaining = deadline - time.monotonic()
+        try:
+            if _is_connected_to_profile(
+                iface,
+                target_profile,
+                timeout=max(_MIN_QUERY_TIMEOUT_SECONDS, remaining),
+            ):
+                logger.info(
+                    "Connected to Wi-Fi profile '%s' on interface '%s'.",
+                    target_profile,
+                    iface,
+                )
+                return
+        except subprocess.TimeoutExpired:
+            pass
+
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
 
     raise TimeoutError(
-        f"Failed to connect to '{ssid}' on '{iface}' within {timeout:g} seconds."
+        f"Failed to connect to '{target_profile}' on '{iface}' "
+        f"within {timeout:g} seconds."
     )

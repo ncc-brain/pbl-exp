@@ -188,5 +188,3 @@ examples_logs_and_data/
 # LSL applications
 AudioCapture*/
 LabRecorder*/
-
-tests/
