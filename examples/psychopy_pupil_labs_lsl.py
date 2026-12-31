@@ -1,5 +1,6 @@
 import os
 import random
+import re
 
 from psychopy import core, gui, logging, visual
 from psychopy.hardware import keyboard
@@ -11,13 +12,9 @@ from pred_brain.exp import (
     send_event_to_pupil_labs,
 )
 from pred_brain.exp.lsl import (
+    LabRecorder,
     check_lsl_streams,
-    create_markers_outlet,
-    launch_lab_recorder,
-    set_lab_recorder_filename,
-    start_recording_lab_recorder,
-    stop_recording_lab_recorder,
-    update_lab_recorder,
+    create_lsl_markers_outlet,
 )
 
 # ---------------------------------------------------------------------------
@@ -77,7 +74,7 @@ logging.info("Experiment initialization started")
 # Create an LSL outlet with one string channel. Every experiment event is
 # pushed through it, and LabRecorder saves it together with the other streams.
 
-markers_outlet = create_markers_outlet()
+markers_outlet = create_lsl_markers_outlet()
 markers_outlet_name = markers_outlet.get_info().name()
 logging.info(f"{markers_outlet_name} LSL stream initialized")
 
@@ -120,17 +117,18 @@ def send_event_to_outputs(event_string: str) -> None:
 # Start LabRecorder, point it to the output file, and refresh its stream list
 # so that it sees our marker stream.
 
-launch_lab_recorder(lab_recorder_path)
-set_lab_recorder_filename(root=log_directory, filename=f"{bids_file_stem}.xdf")
-update_lab_recorder()
+recorder = LabRecorder()
+recorder.launch(lab_recorder_path)
+recorder.set_filename(root=log_directory, filename=f"{bids_file_stem}.xdf")
+recorder.update()
 
 # Verify that every stream we want to record is visible on the network before
-# starting. Names are matched as regular expressions.
+# starting. Plain strings match exactly; compiled patterns match as regexes.
 expected_streams = [{"name": markers_outlet_name, "type": "Markers"}]
 if device is not None:
     # Add expected streams for the Pupil Labs device if it is connected.
-    expected_streams.append({"name": r"Neon Gaze$", "type": "Gaze"})
-    expected_streams.append({"name": r"Neon Events$", "type": "Event"})
+    expected_streams.append({"name": re.compile(r"Neon Gaze$"), "type": "Gaze"})
+    expected_streams.append({"name": re.compile(r"Neon Events$"), "type": "Event"})
 
 streams_ok, found_streams = check_lsl_streams(expected_streams)
 
@@ -212,7 +210,7 @@ def end_experiment(interrupted: bool = False) -> None:
         device.close()
 
     # Flush pending messages before closing the window and terminating.
-    stop_recording_lab_recorder()
+    recorder.stop_recording()
     logging.info("LabRecorder stopped")
     logging.flush()
     win.close()
@@ -247,7 +245,7 @@ win.flip()
 # Start the external recordings first and give them time to initialise, so the
 # experiment-start marker is not lost.
 
-start_recording_lab_recorder()
+recorder.start_recording()
 if device is not None:
     device.recording_start()
     logging.info("Pupil Labs recording started")
