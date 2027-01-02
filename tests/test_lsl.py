@@ -37,7 +37,12 @@ class LslTests(unittest.TestCase):
         self.assertIs(outlet, self.pylsl.StreamOutlet.return_value)
 
     def test_start_and_stop_lsl_audio_capture(self):
-        with patch.object(self.lsl.subprocess, "Popen") as popen:
+        fake_psychopy_logging = Mock()
+        with (
+            patch.dict(sys.modules, {"psychopy.logging": fake_psychopy_logging}),
+            patch.object(self.lsl.subprocess, "Popen") as popen,
+            self.assertLogs(self.lsl._logger, level="INFO") as start_logs,
+        ):
             self.lsl.start_lsl_audio_capture(
                 Path("AudioCaptureCLI.exe"),
                 device=2,
@@ -64,13 +69,46 @@ class LslTests(unittest.TestCase):
                 "500",
             ]
         )
+        self.assertIn("Started LSL audio capture with command:", start_logs.output[0])
+        fake_psychopy_logging.info.assert_called_once()
 
+        # Graceful stop logs info.
+        graceful_proc = Mock()
+        graceful_proc.poll.return_value = None
+        graceful_proc.wait.return_value = 0
+        with (
+            patch.dict(sys.modules, {"psychopy.logging": fake_psychopy_logging}),
+            self.assertLogs(self.lsl._logger, level="INFO") as stop_logs,
+        ):
+            self.lsl.stop_lsl_audio_capture(graceful_proc, timeout=1.0)
+        graceful_proc.terminate.assert_called_once()
+        graceful_proc.kill.assert_not_called()
+        self.assertIn("Stopped LSL audio capture.", stop_logs.output[0])
+
+        # Already-exited process logs info and returns without terminating.
+        exited_proc = Mock()
+        exited_proc.poll.return_value = 0
+        with self.assertLogs(self.lsl._logger, level="INFO") as exited_logs:
+            self.lsl.stop_lsl_audio_capture(exited_proc, timeout=1.0)
+        exited_proc.terminate.assert_not_called()
+        self.assertIn("had already exited", exited_logs.output[0])
+
+        # Timeout falls back to kill and logs warning.
         proc = Mock()
         proc.poll.return_value = None
         proc.wait.side_effect = [subprocess.TimeoutExpired("cmd", 1.0), 0]
-        self.lsl.stop_lsl_audio_capture(proc, timeout=1.0)
+        with (
+            patch.dict(sys.modules, {"psychopy.logging": fake_psychopy_logging}),
+            self.assertLogs(self.lsl._logger, level="WARNING") as kill_logs,
+        ):
+            self.lsl.stop_lsl_audio_capture(proc, timeout=1.0)
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()
+        self.assertIn(
+            "did not exit within 1 seconds; killed process.",
+            kill_logs.output[0],
+        )
+        fake_psychopy_logging.warning.assert_called_once()
 
         with self.assertRaises(ValueError):
             self.lsl.stop_lsl_audio_capture(proc, timeout=0)
@@ -118,12 +156,17 @@ class LslTests(unittest.TestCase):
                 self.lsl.socket, "create_connection", return_value=conn
             ) as create_conn,
             patch.object(self.lsl.subprocess, "Popen") as popen,
+            self.assertLogs(self.lsl._logger, level="INFO") as launch_logs,
         ):
             result = recorder.launch("LabRecorder.exe")
         self.assertIsNone(result)
         self.assertIsNone(recorder.process)
         popen.assert_not_called()
         create_conn.assert_called_once_with(("10.0.0.2", 22345), timeout=0.5)
+        self.assertIn(
+            "LabRecorder is already available on 10.0.0.2:22345.",
+            launch_logs.output[0],
+        )
 
     def test_lab_recorder_launch_terminates_process_on_timeout(self):
         recorder = self.lsl.LabRecorder()
@@ -184,9 +227,11 @@ class LslTests(unittest.TestCase):
         proc = Mock()
         proc.poll.return_value = None
         recorder.process = proc
-        recorder.close(timeout=1.0)
+        with self.assertLogs(self.lsl._logger, level="INFO") as close_logs:
+            recorder.close(timeout=1.0)
         proc.terminate.assert_called_once()
         self.assertIsNone(recorder.process)
+        self.assertIn("Closed LabRecorder process.", close_logs.output[0])
 
 
 if __name__ == "__main__":

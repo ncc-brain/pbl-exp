@@ -151,7 +151,11 @@ def start_lsl_audio_capture(
     if ts_offset_us is not None:
         command.extend(["--ts-offset-us", str(ts_offset_us)])
 
-    return subprocess.Popen(command)
+    process = subprocess.Popen(command)
+    _log_info(
+        f"Started LSL audio capture with command: {subprocess.list2cmdline(command)}."
+    )
+    return process
 
 
 def stop_lsl_audio_capture(
@@ -181,14 +185,20 @@ def stop_lsl_audio_capture(
     timeout = _validate_timeout(timeout)
 
     if process.poll() is not None:
+        _log_info("LSL audio capture process had already exited.")
         return
 
     process.terminate()
     try:
         process.wait(timeout=timeout)
+        _log_info("Stopped LSL audio capture.")
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+        _log_warning(
+            f"LSL audio capture did not exit within {timeout:g} seconds; "
+            "killed process."
+        )
 
 
 def check_lsl_streams(
@@ -418,6 +428,7 @@ class LabRecorder:
         timeout = _validate_timeout(timeout)
 
         if self.is_available():
+            _log_info(f"LabRecorder is already available on {self.host}:{self.port}.")
             return None
 
         command = [str(lab_recorder_path)]
@@ -584,7 +595,12 @@ class LabRecorder:
             self.process.terminate()
             try:
                 self.process.wait(timeout=timeout)
+                _log_info("Closed LabRecorder process.")
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+                _log_warning(
+                    f"LabRecorder process did not exit within {timeout:g} seconds; "
+                    "killed process."
+                )
         self.process = None
