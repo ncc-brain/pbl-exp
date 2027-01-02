@@ -168,8 +168,10 @@ Keep all user-facing messages consistent, formal, concise, and neutral:
   pre-commit run --all-files
   ```
 
-- **Commits**: Group changes into logical commits, let `pre-commit` hooks pass,
-  and sign off commits with `git commit -s`. When code is generated or edited
-  with the help of an AI agent, also include a proper trailer attributing the
-  agent by name (e.g., `Co-authored-by:` or `Signed-off-by:` for Copilot,
-  Gemini, Claude, etc.).
+- **Commits**: Group changes into logical commits and let `pre-commit` hooks
+  pass. Do not add a user `Signed-off-by:` trailer (do not pass `-s` to
+  `git commit`). When code is generated or edited with the help of an AI agent,
+  include a `Co-authored-by:` trailer attributing the specific agent/harness by
+  name (e.g., `Co-authored-by: Antigravity <antigravity@google.com>` when
+  running in Antigravity, or the corresponding trailer for Copilot, Gemini CLI,
+  Claude, etc.).
